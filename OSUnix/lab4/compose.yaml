@@ -1,0 +1,35 @@
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    restart: on-failure
+    ports: ["127.0.0.1:15672:15672"]
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build: ./api
+    init: true
+    restart: on-failure
+    stop_grace_period: 20s
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: [storage:/data]
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+
+  worker:
+    build: ./worker
+    init: true
+    restart: on-failure
+    stop_grace_period: 20s
+    volumes: [storage:/data]
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+    deploy:
+      replicas: 3
+
+volumes:
+  rabbitmq-data:
+  storage:
