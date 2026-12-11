@@ -15,6 +15,12 @@
 using namespace std;
 namespace fs = filesystem;
 
+struct FileInfo {
+    fs::path path;
+    dev_t dev;
+    ino_t ino;
+};
+
 string sha1_file(const fs::path& path) {
     ifstream file(path, ios::binary);
     if (!file) return "";
@@ -79,7 +85,7 @@ int main(int argc, char* argv[]) {
 
     int linked = 0, skipped = 0, errors = 0;
 
-    vector<fs::path> files;
+    vector<FileInfo> files;
     fs::recursive_directory_iterator it(
         argv[1], fs::directory_options::skip_permission_denied, ec);
     if (ec) {
@@ -88,10 +94,14 @@ int main(int argc, char* argv[]) {
     }
 
     for (fs::recursive_directory_iterator end; it != end; ) {
-        error_code st_ec;
-        if (it->symlink_status(st_ec).type() == fs::file_type::regular && !st_ec) {
-            files.push_back(it->path());
+        struct stat st {};
+        if (lstat(it->path().c_str(), &st) != 0) {
+            cerr << "[ERR] lstat " << it->path() << ": " << strerror(errno) << '\n';
+            ++errors;
+        } else if (S_ISREG(st.st_mode)) {
+            files.push_back({it->path(), st.st_dev, st.st_ino});
         }
+
         it.increment(ec);
         if (ec) {
             cerr << "[ERR] обход: " << ec.message() << '\n';
@@ -99,34 +109,28 @@ int main(int argc, char* argv[]) {
             break;
         }
     }
-    sort(files.begin(), files.end());
+
+    sort(files.begin(), files.end(),
+         [](const FileInfo& a, const FileInfo& b) { return a.path < b.path; });
 
     map<pair<dev_t, string>, pair<ino_t, fs::path>> seen;
 
-    for (const fs::path& p : files) {
-        struct stat st {};
-        if (lstat(p.c_str(), &st) != 0) {
-            cerr << "[ERR] lstat " << p << ": " << strerror(errno) << '\n';
-            ++errors;
-            continue;
-        }
-        if (!S_ISREG(st.st_mode)) continue;
-
-        string hash = sha1_file(p);
+    for (const FileInfo& f : files) {
+        string hash = sha1_file(f.path);
         if (hash.empty()) {
-            cerr << "[ERR] чтение " << p << '\n';
+            cerr << "[ERR] чтение " << f.path << '\n';
             ++errors;
             continue;
         }
 
-        auto key = make_pair(st.st_dev, hash);
+        auto key = make_pair(f.dev, hash);
         auto found = seen.find(key);
         if (found == seen.end()) {
-            seen.emplace(move(key), make_pair(st.st_ino, p));
-        } else if (found->second.first == st.st_ino) {
+            seen.emplace(move(key), make_pair(f.ino, f.path));
+        } else if (found->second.first == f.ino) {
             ++skipped;
-        } else if (replace_with_hardlink(found->second.second, p)) {
-            cout << "[LINK] " << p << " -> " << found->second.second
+        } else if (replace_with_hardlink(found->second.second, f.path)) {
+            cout << "[LINK] " << f.path << " -> " << found->second.second
                  << " (" << hash << ")\n";
             ++linked;
         } else {
